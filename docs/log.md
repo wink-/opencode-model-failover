@@ -1,4 +1,4 @@
 # Documentation Update Log
 
 ## 2026-12-26
-* **Creation**: Initialized the documentation bundle for opencode-model-failover.
+* **Creation**: Initialized the opencode-model-failover plugin, tests and documentation.

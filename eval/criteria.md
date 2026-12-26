@@ -1,28 +1,19 @@
-# Evaluation Criteria — opencode-model-failover
+# Evaluation Criteria
 
 ## Objective gate
-
-Passing `eval/evaluate.sh` (exit 0) is required for promotion. Record the
-result under `eval/results/` and in the registry via `lab eval`.
+`eval/evaluate.sh` must exit 0: the unit suites pass and the OKF docs validate.
 
 ## Judgment rubric
-
-Score each applicable criterion from 0 (poor) to 2 (strong). Record the verdict
-and rationale on the promotion PR or in `docs/`.
+Score each applicable criterion from 0 (poor) to 2 (strong).
 
 | Criterion | Weight | Score (0-2) | Notes |
 | --- | --- | --- | --- |
 | Clarity of purpose and scope | 1 | | |
-| Correctness and reliability | 2 | | |
-| Usability / design quality | 1 | | |
-| Maintainability and docs | 1 | | |
-| Deployment and rollback readiness | 2 | | |
+| Correctness and safety of routing | 2 | | |
+| Usability / configuration clarity | 1 | | |
+| Maintainability, tests and docs | 1 | | |
+| Rollback / disable readiness | 2 | | |
 
 ## Verdict
-
 - [ ] Pass — ready to promote
 - [ ] Needs work — return to `lab`
-
-Reviewer:
-Date:
-Evidence links:

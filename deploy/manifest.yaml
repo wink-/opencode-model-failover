@@ -3,15 +3,17 @@ project: opencode-model-failover
 # Target definitions only. NEVER put passwords, tokens, keys, or live data here.
 targets:
   staging:
+    # Load the plugin directory in a disposable OpenCode 2.6.7 server config and check /api/plugin.
     host: null
     method: manual
-    healthcheck: null
+    healthcheck: "isolated OpenCode server lists the plugin active in GET /api/plugin?location[directory]=<dir> and logs its [model-failover] active line"
     requires_approval: false
   production:
+    # The owner's host: the plugin directory in global OpenCode config + a plugins entry in opencode.json(c).
     host: null
     method: manual
-    healthcheck: null
+    healthcheck: "plugin listed active in /api/plugin for the location; unit tests pass; disabling removes the config entry without a restart"
     requires_approval: true
 rollback:
-  method: redeploy_previous_tag
-  notes: "Document exact rollback commands here."
+  method: remove_config_entry
+  notes: "Remove the plugin directory and its entry from opencode.json(c) (config reloads live), or restore the previous config backup. No database or provider state is written by the plugin."

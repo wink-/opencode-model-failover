@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
+# Automated tests for the plugin (Bun).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-echo "No tests configured for opencode-model-failover yet." >&2
-echo "Replace scripts/test.sh with real tests before promoting." >&2
-exit 1
+command -v bun >/dev/null 2>&1 || { echo "FAIL: bun is not on PATH" >&2; exit 1; }
+bun test

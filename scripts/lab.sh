@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Local development check: no server, credentials or external services needed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-echo "TODO: prepare a disposable lab environment for opencode-model-failover"
+bash scripts/test.sh
