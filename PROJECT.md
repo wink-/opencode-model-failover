@@ -4,11 +4,11 @@ title: "opencode-model-failover"
 description: "OpenCode V2 server plugin: per-agent ordered model fallback chains for strong provider failures (quota, auth, no-route, unsupported operation)"
 tags: [project, opencode, plugin, routing]
 x-lab-owner: "Oracle"
-x-lab-stage: lab
+x-lab-stage: evaluated
 x-lab-target: "opencode-plugin"
 x-lab-victory: "A strict, event-driven OpenCode V2 server plugin that switches approved sessions to the next usable model in a per-agent ordered chain after strong provider failures, with unit tests, isolated-server load verification, and safe failure/invalidation semantics"
 x-lab-created: "2026-12-26T04:13:17Z"
-x-lab-updated: "2026-12-26T04:25:00Z"
+x-lab-updated: "2026-12-28T02:14:53Z"
 ---
 
 # opencode-model-failover
@@ -46,3 +46,4 @@ Keep an OpenCode session usable when its provider or model becomes unusable for 
 ## Stage history
 
 - 2026-12-26: Chartered and built from the OpenCode failover work; strong error triggers, generic chains, tests and docs; stage `lab`.
+- 2026-12-28: Reconciled lab registry and workspace with the homepc deployment; Bun 19 tests pass, eval PASS, stage `evaluated`.
