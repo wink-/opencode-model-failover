@@ -8,7 +8,7 @@ x-lab-stage: evaluated
 x-lab-target: "opencode-plugin"
 x-lab-victory: "A strict, event-driven OpenCode V2 server plugin that switches approved sessions to the next usable model in a per-agent ordered chain after strong provider failures, with unit tests, isolated-server load verification, and safe failure/invalidation semantics"
 x-lab-created: "2026-12-26T04:13:17Z"
-x-lab-updated: "2026-12-30T03:55:00Z"
+x-lab-updated: "2026-12-30T05:03:50Z"
 ---
 
 # opencode-model-failover
