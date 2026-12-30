@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { attachFailover, createFailoverHandler, isFailoverError, nextFallback, normalizeOptions, sameModel, STRONG_ERROR_TYPES } from "./logic.ts"
+import { attachFailover, createFailoverHandler, formatModel, isFailoverError, nextFallback, normalizeOptions, parseModelRef, sameModel, STRONG_ERROR_TYPES } from "./logic.ts"
 
 const DIR = "C:\\Users\\demo"
 const googleHelium = { providerID: "google-ai-plan", id: "gemini-helium", variant: "high" }
@@ -63,7 +63,7 @@ function makeCtx(initial: any = {}) {
 
 function makeHandler(ctx: any, opts: any = options) {
   const logs: string[] = []
-  const handler = createFailoverHandler(ctx, { ...opts, log: (m: string) => logs.push(m), now: () => T0 })
+  const handler = createFailoverHandler(ctx, { ...opts, log: (m: string) => logs.push(m), now: opts.now ?? (() => T0) })
   return { handler, logs }
 }
 
@@ -318,8 +318,9 @@ describe("handler", () => {
     const { handler: hFail, logs: logsFail } = makeHandler(ctxFail)
     expect(await runSequence(hFail)).toBe(false)
     expect(attempts2).toBe(1)
-    expect(logsFail.join("\n")).toContain("switch failed reason=provider_error")
+    expect(logsFail.join("\n")).toContain("switch failed agent=worker google-ai-plan/gemini-helium#high -> zai-coding-plan/glm-5.4#high reason=provider.quota_402 write=error")
     expect(logsFail.join("\n")).not.toContain("secret")
+    expect(hFail.status().stats.writeFailures).toBe(1)
     const ctxDry = makeCtx()
     const { handler: hDry, logs: logsDry } = makeHandler(ctxDry, { ...options, dryRun: true })
     expect(await runSequence(hDry)).toBe(true)
@@ -386,5 +387,249 @@ describe("attachFailover", () => {
     await new Promise((r) => setTimeout(r, 30))
     expect(received).toEqual(["zai-coding-plan"])
     dispose()
+  })
+})
+
+describe("config validation hardening", () => {
+  test("model ids may contain slashes: split on the first '/', variant at the first '#' (same as OpenCode Model.Ref.parse)", () => {
+    expect(parseModelRef("openrouter/anthropic/claude-sonnet-4#high", "x")).toEqual({ providerID: "openrouter", id: "anthropic/claude-sonnet-4", variant: "high" })
+    expect(parseModelRef(" openrouter/anthropic/claude-sonnet-4 ", "x")).toEqual({ providerID: "openrouter", id: "anthropic/claude-sonnet-4" })
+    expect(parseModelRef("azure/deployments/gpt-4#default", "x")).toEqual({ providerID: "azure", id: "deployments/gpt-4" })
+    expect(formatModel(parseModelRef("openrouter/anthropic/claude-sonnet-4#high", "x"))).toBe("openrouter/anthropic/claude-sonnet-4#high")
+    // still fail closed on malformed refs
+    for (const bad of ["/m", "p/", "p#x/m", "p#x/m", "p/m#high#x", "p/m#x#", "p/m #high", "p/m#high low", "no-slash", "p//m"]) {
+      expect(() => parseModelRef(bad, "x")).toThrow()
+    }
+  })
+  test("object refs reject unknown fields, '#' or '/' in providerID, '#' in id/variant", () => {
+    expect(() => parseModelRef({ providerID: "p", id: "m", extra: 1 }, "x")).toThrow(/unknown model field/)
+    expect(() => parseModelRef({ providerID: "p#x", id: "m" }, "x")).toThrow(/invalid providerID/)
+    expect(() => parseModelRef({ providerID: "p/x", id: "m" }, "x")).toThrow(/invalid providerID/)
+    expect(() => parseModelRef({ providerID: "p", id: "m#x" }, "x")).toThrow(/invalid model id/)
+    expect(() => parseModelRef({ providerID: "p", id: "m", variant: "a#b" }, "x")).toThrow(/invalid variant/)
+    expect(parseModelRef({ providerID: "p", id: "a/b", variant: "default" }, "x")).toEqual({ providerID: "p", id: "a/b" })
+  })
+  test("chains accept slashed ids end to end and dedupe across normalized variants and ref forms", () => {
+    const c = normalizeOptions({ agents: { worker: ["openrouter/anthropic/claude-sonnet-4#high", "openrouter/openai/gpt-5#high"] } })
+    expect(c.agents.worker.map(formatModel)).toEqual(["openrouter/anthropic/claude-sonnet-4#high", "openrouter/openai/gpt-5#high"])
+    expect(() => normalizeOptions({ default: ["p/m", "p/m#default"] })).toThrow(/duplicate model/)
+    expect(() => normalizeOptions({ default: ["p/m", { providerID: "p", id: "m" }] })).toThrow(/duplicate model/)
+  })
+  test("reserved __proto__ agent key, whitespace/blank ids and malformed error types fail closed at load", () => {
+    expect(() => normalizeOptions({ agents: JSON.parse('{"__proto__": ["p/m"]}') })).toThrow(/invalid agent id/)
+    expect(() => normalizeOptions({ allowAgents: ["worker "] })).toThrow(/allowAgents/)
+    expect(() => normalizeOptions({ allowSessions: [""] })).toThrow(/allowSessions/)
+    expect(() => normalizeOptions({ excludeAgents: ["a b"] })).toThrow(/excludeAgents/)
+    expect(() => normalizeOptions({ errors: ["provider.quota "] })).toThrow(/errors/)
+    expect(() => normalizeOptions({ errors: ["Provider.Quota"] })).toThrow(/invalid error type/)
+    expect(() => normalizeOptions({ errors: ["provider..quota"] })).toThrow(/invalid error type/)
+    expect(() => normalizeOptions({ errors: ["provider quota"] })).toThrow(/errors/)
+    expect(normalizeOptions({ errors: ["provider.quota", "unknown"] }).errors.has("unknown")).toBe(true)
+  })
+  test("ttl/tolerance bounds reject zero, negative, NaN, Infinity and non-numbers; fractionals are allowed", () => {
+    for (const bad of [0, -1, NaN, Infinity, "1000", null, true]) {
+      expect(() => normalizeOptions({ ttlMs: bad as any })).toThrow(/ttlMs/)
+      expect(() => normalizeOptions({ timestampToleranceMs: bad as any })).toThrow(/timestampToleranceMs/)
+    }
+    expect(normalizeOptions({ ttlMs: 0.5 }).ttlMs).toBe(0.5)
+  })
+  test("notices report a default chain without allowAgents and unknown error types; same model in several chains is fine", () => {
+    const c = normalizeOptions({ default: ["p/m"], errors: ["provider.quota", "provider.quotaa"], agents: { worker: ["p/m", "q/n"], fixer: ["p/m"] } })
+    expect(c.notices.join("\n")).toContain("default_chain_without_allowAgents")
+    expect(c.notices.join("\n")).toContain("unknown_error_type:provider.quotaa")
+    expect(normalizeOptions({ default: ["p/m"], allowAgents: ["worker"] }).notices).toEqual([])
+    expect(normalizeOptions({ agents: { worker: ["p/m"] } }).notices).toEqual([])
+  })
+  test("allow + exclude of the same agent/session: exclusion wins", async () => {
+    const bothAgents = { ...options, allowAgents: ["worker"], excludeAgents: ["worker"] }
+    expect(await runSequence(makeHandler(makeCtx(), bothAgents).handler)).toBe(false)
+    const bothSessions = { ...options, allowSessions: ["ses_1"], excludeSessions: ["ses_1"] }
+    const { handler, logs } = makeHandler(makeCtx(), bothSessions)
+    expect(await runSequence(handler)).toBe(false)
+    expect(handler.status().stats.skipped.session_excluded).toBe(1)
+    expect(logs.join("\n")).not.toContain("ses_1")
+  })
+})
+
+describe("handler hardening", () => {
+  test("execution.failed before step.failed is ignored: the step failure must land first", async () => {
+    const ctx = makeCtx()
+    const { handler: h } = makeHandler(ctx)
+    await h.handleEvent(evBase("session.execution.started", { sessionID: "ses_1" }, "s", T0 - 100, 1))
+    await h.handleEvent(evBase("session.step.started", { sessionID: "ses_1", assistantMessageID: "msg_a", agent: "worker", model: googleHelium }, "st", T0 - 50, 2))
+    expect(await h.handleEvent(evBase("session.execution.failed", { sessionID: "ses_1", error: quotaError }, "ef", T0 - 5, 3))).toBe(false)
+    expect(await h.handleEvent(evBase("session.step.failed", { sessionID: "ses_1", assistantMessageID: "msg_a", error: quotaError }, "sf", T0 - 10, 4))).toBe(false)
+    expect(ctx.calls.filter(([n]) => n === "switchModel")).toHaveLength(0)
+    expect(h.status().stats.candidates).toBe(0)
+  })
+  test("a retry that recovers clears the failed step; a duplicate step failure is deduped by seq", async () => {
+    const ctx = makeCtx()
+    const { handler: h } = makeHandler(ctx)
+    await h.handleEvent(evBase("session.execution.started", { sessionID: "ses_1" }, "s", T0 - 100, 1))
+    await h.handleEvent(evBase("session.step.started", { sessionID: "ses_1", assistantMessageID: "msg_a", agent: "worker", model: googleHelium }, "st", T0 - 50, 2))
+    await h.handleEvent(evBase("session.step.failed", { sessionID: "ses_1", assistantMessageID: "msg_a", error: quotaError }, "sf", T0 - 10, 3))
+    expect(await h.handleEvent(evBase("session.step.failed", { sessionID: "ses_1", assistantMessageID: "msg_a", error: quotaError }, "sf", T0 - 10, 3))).toBe(false)
+    expect(h.status().stats.eventsStale).toBe(1)
+    await h.handleEvent(evBase("session.step.started", { sessionID: "ses_1", assistantMessageID: "msg_a", agent: "worker", model: googleHelium }, "st2", T0 - 5, 4))
+    expect(await h.handleEvent(evBase("session.execution.succeeded", { sessionID: "ses_1" }, "ok", T0 - 1, 5))).toBe(false)
+    expect(await h.handleEvent(evBase("session.execution.failed", { sessionID: "ses_1", error: quotaError }, "ef", T0, 6))).toBe(false)
+    expect(ctx.calls.filter(([n]) => n === "switchModel")).toHaveLength(0)
+  })
+  test("archive, move, model/agent change and interrupt during a pending switch cancel stale work", async () => {
+    const invalids: [string, any][] = [
+      ["session.archived", { sessionID: "ses_1" }],
+      ["session.moved", { sessionID: "ses_1", location: { directory: DIR } }],
+      ["session.model.selected", { sessionID: "ses_1", model: astra }],
+      ["session.agent.selected", { sessionID: "ses_1", agent: "build" }],
+      ["session.execution.interrupted", { sessionID: "ses_1", reason: "user" }],
+    ]
+    for (const [type, data] of invalids) {
+      const ctx = makeCtx()
+      let release!: (v: any) => void
+      const gate = new Promise<any>((r) => { release = r })
+      ctx.model.list = () => gate
+      const { handler: h, logs } = makeHandler(ctx)
+      await h.handleEvent(evBase("session.execution.started", { sessionID: "ses_1" }, "s", T0 - 100, 1))
+      await h.handleEvent(evBase("session.step.started", { sessionID: "ses_1", assistantMessageID: "msg_a", agent: "worker", model: googleHelium }, "st", T0 - 50, 2))
+      await h.handleEvent(evBase("session.step.failed", { sessionID: "ses_1", assistantMessageID: "msg_a", error: quotaError }, "sf", T0 - 10, 3))
+      const pending = h.handleEvent(evBase("session.execution.failed", { sessionID: "ses_1", error: quotaError }, "ef", T0, 4))
+      await Promise.resolve()
+      await h.handleEvent(evBase(type, data, "inv", T0 + 1, 5))
+      release({ data: [{ providerID: "zai-coding-plan", id: "glm-5.4", enabled: true, capabilities: { tools: true }, variants: [{ id: "high" }] }] })
+      expect(await pending).toBe(false)
+      expect(ctx.calls.filter(([n]) => n === "switchModel")).toHaveLength(0)
+      expect(logs.join("\n")).toContain("reason=attempt_cancelled")
+      expect(h.status().stats.skipped.attempt_cancelled).toBe(1)
+    }
+  })
+  test("mixed error scopes never fall through to the failing provider (step quota + execution no-route)", async () => {
+    const ctx = makeCtx()
+    const { handler: h } = makeHandler(ctx, { ...options, agents: { worker: [googleHelium, googleNeon, zai] } })
+    expect(await runSequence(h, { stepError: quotaError, failedError: noRouteError })).toBe(true)
+    expect(ctx.sessionState.model).toEqual(zai)
+    // both model-scoped: same provider is allowed
+    const ctx2 = makeCtx()
+    const { handler: h2 } = makeHandler(ctx2, { ...options, agents: { worker: [googleHelium, googleNeon, zai] } })
+    expect(await runSequence(h2, { stepError: noRouteError, failedError: unsupportedError })).toBe(true)
+    expect(ctx2.sessionState.model).toEqual(googleNeon)
+  })
+  test("session read errors are logged and counted instead of rejecting the handler", async () => {
+    const ctx = makeCtx()
+    ctx.session.get = async () => { throw new Error("boom ses_1 secret") }
+    const { handler: h, logs } = makeHandler(ctx)
+    expect(await runSequence(h)).toBe(false)
+    expect(logs.join("\n")).toContain("reason=session_read_error")
+    expect(logs.join("\n")).not.toContain("secret")
+    expect(logs.join("\n")).not.toContain("ses_1")
+    expect(h.status().stats.skipped.session_read_error).toBe(1)
+    expect(ctx.calls.filter(([n]) => n === "switchModel")).toHaveLength(0)
+  })
+  test("skips are counted by reason: ttl, target unavailable, mismatch, no target, no chain, agent excluded", async () => {
+    const cases: [any, string][] = [
+      [{ ...options, now: () => T0 + 900_000, ttlMs: 60_000 }, "ttl_expired"],
+      [{ ...options, agents: { worker: [googleHelium, zai] }, modelList: { data: [] } }, "target_unavailable"],
+      [{ ...options, sessionPatch: { outcome: "succeeded" } }, "session_mismatch"],
+      [{ ...options, agents: { worker: [zai] } }, "no_target"],
+      [{ ...options, agents: { worker: [] }, allowAgents: ["worker"] }, "no_chain"],
+      [{ ...options, excludeAgents: ["worker"] }, "agent_excluded"],
+      [{ ...options, allowSessions: ["other"] }, "session_not_allowed"],
+      [{ ...options, allowAgents: ["fixer"], agents: {} }, "agent_not_allowed"],
+    ]
+    for (const [opts, reason] of cases) {
+      const { modelList, sessionPatch, ...handlerOptions } = opts
+      const ctx = makeCtx(sessionPatch)
+      if (modelList) ctx.model.list = async () => modelList as any
+      const { handler: h, logs } = makeHandler(ctx, handlerOptions)
+      expect(await runSequence(h)).toBe(false)
+      expect(h.status().stats.skipped[reason]).toBe(1)
+      expect(h.status().stats.candidates).toBe(1)
+      expect(ctx.calls.filter(([n]) => n === "switchModel")).toHaveLength(0)
+      expect(logs.join("\n")).not.toContain("ses_1")
+    }
+  })
+  test("stale executions are swept once the tracking bound is reached", async () => {
+    const ctx = makeCtx()
+    const h = createFailoverHandler(ctx, { ...options, ttlMs: 1000, now: () => T0, log: () => {} })
+    for (let i = 0; i < 2000; i++) await h.handleEvent(evBase("session.execution.started", { sessionID: `ses_${i}` }, `s_${i}`, T0 - 5000, i + 1))
+    expect(h.status().stats.trackedExecutions).toBe(2000)
+    // Bound reached: executions older than the TTL are dropped; fresh ones are kept.
+    await h.handleEvent(evBase("session.execution.started", { sessionID: "ses_fresh" }, "s_fresh", T0, 5000))
+    expect(h.status().stats.trackedExecutions).toBe(1)
+    expect(h.status().stats.eventsSeen).toBe(2001)
+  })
+  test("after dispose no in-flight attempt can write", async () => {
+    const ctx = makeCtx()
+    let release!: (v: any) => void
+    const gate = new Promise<any>((r) => { release = r })
+    ctx.model.list = () => gate
+    const { handler: h } = makeHandler(ctx)
+    await h.handleEvent(evBase("session.execution.started", { sessionID: "ses_1" }, "s", T0 - 100, 1))
+    await h.handleEvent(evBase("session.step.started", { sessionID: "ses_1", assistantMessageID: "msg_a", agent: "worker", model: googleHelium }, "st", T0 - 50, 2))
+    await h.handleEvent(evBase("session.step.failed", { sessionID: "ses_1", assistantMessageID: "msg_a", error: quotaError }, "sf", T0 - 10, 3))
+    const pending = h.handleEvent(evBase("session.execution.failed", { sessionID: "ses_1", error: quotaError }, "ef", T0, 4))
+    await Promise.resolve()
+    h.cancelAll()
+    release({ data: [{ providerID: "zai-coding-plan", id: "glm-5.4", enabled: true, capabilities: { tools: true }, variants: [{ id: "high" }] }] })
+    expect(await pending).toBe(false)
+    expect(ctx.calls.filter(([n]) => n === "switchModel")).toHaveLength(0)
+  })
+})
+
+describe("stream health", () => {
+  test("a stream that ends or errors is resubscribed with backoff; replayed events never switch twice; dispose stops it", async () => {
+    let subscriptions = 0
+    const ctx: any = makeCtx()
+    ctx.event.subscribe = () => {
+      subscriptions++
+      const replay = subscriptions <= 2
+      return (async function* () {
+        if (!replay) return
+        yield evBase("session.execution.started", { sessionID: "ses_1" }, "s", T0 - 100, 1)
+        yield evBase("session.step.started", { sessionID: "ses_1", assistantMessageID: "msg_a", agent: "worker", model: googleHelium }, "st", T0 - 50, 2)
+        yield evBase("session.step.failed", { sessionID: "ses_1", assistantMessageID: "msg_a", error: quotaError }, "sf", T0 - 10, 3)
+        yield evBase("session.execution.failed", { sessionID: "ses_1", error: quotaError }, "ef", T0, 4)
+      })()
+    }
+    const logs: string[] = []
+    const handle = attachFailover(ctx, { ...options, now: () => T0, log: (m: string) => logs.push(m) })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(ctx.calls.filter(([n]) => n === "switchModel")).toHaveLength(1)
+    expect(handle.status().stats.streamRestarts).toBe(1)
+    expect(logs.join("\n")).toContain("reason=stream_ended")
+    await new Promise((r) => setTimeout(r, 1100))
+    expect(subscriptions).toBe(2)
+    // replay after the restart is deduplicated by durable.seq: still exactly one switch
+    expect(ctx.calls.filter(([n]) => n === "switchModel")).toHaveLength(1)
+    expect(handle.status().stats.eventsStale).toBe(4)
+    handle.dispose()
+    await new Promise((r) => setTimeout(r, 1100))
+    expect(subscriptions).toBe(2)
+    expect(handle.status().stats.streamRestarts).toBe(2)
+  }, 10_000)
+  test("a subscribe that throws is retried after backoff and counted; unexpected handler errors are logged", async () => {
+    let subscriptions = 0
+    const ctx: any = makeCtx()
+    ctx.event.subscribe = () => {
+      subscriptions++
+      if (subscriptions === 1) throw new Error("boom")
+      return (async function* () {})()
+    }
+    const logs: string[] = []
+    let clockReads = 0
+    const flakyClock = () => { if (clockReads++ > 0) throw new Error("clock"); return T0 }
+    const handle = attachFailover(ctx, { ...options, log: (m: string) => logs.push(m), now: flakyClock })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(logs.join("\n")).toContain("reason=stream_error")
+    expect(handle.status().stats.streamRestarts).toBe(1)
+    handle.dispose()
+    const ctx2: any = makeCtx()
+    ctx2.event.subscribe = () => (async function* () { yield evBase("session.execution.started", { sessionID: "ses_1" }, "s", T0, 1) })()
+    const logs2: string[] = []
+    let clockReads2 = 0
+    const handle2 = attachFailover(ctx2, { ...options, log: (m: string) => logs2.push(m), now: () => { if (clockReads2++ > 0) throw new Error("clock"); return T0 } })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(logs2.join("\n")).toContain("reason=handler_error")
+    expect(handle2.status().stats.handlerErrors).toBe(1)
+    handle2.dispose()
   })
 })
