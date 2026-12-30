@@ -9,9 +9,11 @@ export default Plugin.define({
     console.error(
       `[model-failover] active dryRun=${config.dryRun} agents=${Object.keys(config.agents).join(",") || "default-only"} default=${config.defaultChain.length}`,
     )
-    return attachFailover(ctx as any, {
+    for (const notice of config.notices) console.error(`[model-failover] notice ${notice}`)
+    const handle = attachFailover(ctx as any, {
       ...(ctx.options as FailoverOptions | undefined),
       log: (message) => console.error(message),
     })
+    return () => handle.dispose()
   },
 })
